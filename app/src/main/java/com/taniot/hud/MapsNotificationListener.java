@@ -36,6 +36,7 @@ public class MapsNotificationListener extends NotificationListenerService {
         }
 
         Notification notification = sbn.getNotification();
+        if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
         Bundle extras = notification.extras;
         if (extras == null) return;
 
@@ -324,50 +325,70 @@ public class MapsNotificationListener extends NotificationListenerService {
 
         double boxMidX = (minX + maxX) / 2.0;
 
-        // Bước 2: Phân tích vị trí ĐẦU mũi tên (50% trên), CHÂN mũi tên (20-30% dưới) và hình dạng U-Turn
+        // Bước 2: Phân tích vị trí ĐẦU mũi tên (50% trên), CHÂN mũi tên (20-30% dưới) và hình dạng U-Turn theo từng dòng quét ngang
         long topSumX = 0, topCount = 0;
         long botSumX = 0, botCount = 0;
         long vbotSumX = 0, vbotCount = 0;
 
         int topArchMinX = maxX + 1, topArchMaxX = minX - 1;
-        int midBotLeft = 0, midBotCenter = 0, midBotRight = 0;
+        int upperLegTotalRows = 0, upperTwoLegRows = 0;
+        int lowerTotalRows = 0, lowerMultiRunRows = 0;
 
         double topHalfLimit = minY + boxH * 0.50;
-        double topArchLimit = minY + boxH * 0.30;
+        double topArchLimit = minY + boxH * 0.16;
         double botStart = minY + boxH * 0.70;
         double vbotStart = minY + boxH * 0.80;
-        double legBandStart = minY + boxH * 0.55;
-        double legBandEnd = minY + boxH * 0.85;
-        double centerMargin = boxW * 0.12;
+        double minGap = Math.max(2.0, boxW * 0.16);
 
         for (int y = minY; y <= maxY; y++) {
-            for (int x = minX; x <= maxX; x++) {
-                if (!isArrowPixel(bitmap.getPixel(x, y), useOpaqueFallback)) continue;
+            double ny = (y - minY) / (double) boxH;
+            int runs = 0;
+            boolean inRun = false;
+            int firstRunEnd = -1;
+            int secondRunStart = -1;
 
-                if (y <= topHalfLimit) {
-                    topSumX += x;
-                    topCount++;
-                }
-                if (y <= topArchLimit) {
-                    if (x < topArchMinX) topArchMinX = x;
-                    if (x > topArchMaxX) topArchMaxX = x;
-                }
-                if (y >= botStart) {
-                    botSumX += x;
-                    botCount++;
-                }
-                if (y >= vbotStart) {
-                    vbotSumX += x;
-                    vbotCount++;
-                }
-                if (y >= legBandStart && y <= legBandEnd) {
-                    if (x < boxMidX - centerMargin) {
-                        midBotLeft++;
-                    } else if (x > boxMidX + centerMargin) {
-                        midBotRight++;
-                    } else {
-                        midBotCenter++;
+            for (int x = minX; x <= maxX; x++) {
+                boolean on = isArrowPixel(bitmap.getPixel(x, y), useOpaqueFallback);
+                if (on) {
+                    if (y <= topHalfLimit) {
+                        topSumX += x;
+                        topCount++;
                     }
+                    if (y <= topArchLimit) {
+                        if (x < topArchMinX) topArchMinX = x;
+                        if (x > topArchMaxX) topArchMaxX = x;
+                    }
+                    if (y >= botStart) {
+                        botSumX += x;
+                        botCount++;
+                    }
+                    if (y >= vbotStart) {
+                        vbotSumX += x;
+                        vbotCount++;
+                    }
+                    if (!inRun) {
+                        runs++;
+                        inRun = true;
+                        if (runs == 2) secondRunStart = x;
+                    }
+                } else if (inRun) {
+                    inRun = false;
+                    if (runs == 1) firstRunEnd = x - 1;
+                }
+            }
+
+            // Vùng dưới vòm chữ U (18%..44% chiều cao): U-Turn có đúng 2 nhánh dọc tách nhau bởi khoảng trống
+            if (ny >= 0.18 && ny <= 0.44) {
+                upperLegTotalRows++;
+                if (runs == 2 && (secondRunStart - firstRunEnd) >= minGap) {
+                    upperTwoLegRows++;
+                }
+            }
+            // Vùng dưới (65%..82% chiều cao): U-Turn vẫn còn đầu mũi tên hướng xuống + chân dọc tách biệt
+            if (ny >= 0.65 && ny <= 0.82) {
+                lowerTotalRows++;
+                if (runs >= 2 && (secondRunStart - firstRunEnd) >= minGap) {
+                    lowerMultiRunRows++;
                 }
             }
         }
@@ -389,16 +410,18 @@ public class MapsNotificationListener extends NotificationListenerService {
         double shift = topNormX - stemNormX;
         double allShift = allNormX - stemNormX;
 
-        double topSpanRatio = (topArchMaxX >= topArchMinX)
+        double topArchSpan = (topArchMaxX >= topArchMinX)
                 ? (double) (topArchMaxX - topArchMinX + 1) / (double) boxW
                 : 0.0;
-        boolean hasTwoLegs = (midBotLeft >= 8 && midBotRight >= 8
-                && midBotCenter < Math.min(midBotLeft, midBotRight) * 0.4);
-        boolean isUTurnShape = (hasTwoLegs && topSpanRatio > 0.55);
+        double upperTwoLegRatio = upperLegTotalRows > 0 ? (double) upperTwoLegRows / upperLegTotalRows : 0.0;
+        double lowerMultiRunRatio = lowerTotalRows > 0 ? (double) lowerMultiRunRows / lowerTotalRows : 0.0;
+
+        boolean isUTurnShape = (topArchSpan >= 0.40 && upperTwoLegRatio >= 0.55 && lowerMultiRunRatio >= 0.25);
 
         String debugMsg = String.format(
-                "[%s %dx%d] Pix=%d | StemX=%.2f | TopX=%.2f | Shift=%+.2f | AllShift=%+.2f | UTurn=%b",
-                sourceName, width, height, totalPixels, stemNormX, topNormX, shift, allShift, isUTurnShape);
+                "[%s %dx%d] Pix=%d | StemX=%.2f | TopX=%.2f | Shift=%+.2f | Arch=%.2f Up2=%.2f Low2=%.2f | UTurn=%b",
+                sourceName, width, height, totalPixels, stemNormX, topNormX, shift,
+                topArchSpan, upperTwoLegRatio, lowerMultiRunRatio, isUTurnShape);
         Log.d(TAG, debugMsg);
         BleManager.getInstance().notifyLog(debugMsg);
 
