@@ -75,7 +75,7 @@ public class MapsNotificationListener extends NotificationListenerService {
         // 2. Tạo context của Google Maps để truy cập tài nguyên chính xác
         Context mapsContext = getMapsContext();
 
-        // 3. Phân tích hướng rẽ theo cơ chế 4 tầng đa nhiệm
+        // 3. Phân tích hướng rẽ theo cơ chế 6 tầng tối ưu
         String directionCode = parseDirection(fullMessage, notification, extras, mapsContext);
 
         // 4. Phân tích khoảng cách rẽ (ưu tiên Title trước)
@@ -113,11 +113,13 @@ public class MapsNotificationListener extends NotificationListenerService {
     }
 
     /**
-     * HỆ THỐNG NHẬN DIỆN HƯỚNG RẼ 4 TẦNG ĐỘC LẬP:
-     * - Tầng 1: Đọc tên tài nguyên hệ thống (Resource Entry Name) của Icon mũi tên trong Google Maps (Chính xác 100%)
-     * - Tầng 2: Quét từ điển tiếng Việt tự nhiên phong phú trong văn bản thông báo
-     * - Tầng 3: Phân tích hình học pixel (Centroid X) của nét vẽ mũi tên sau khi bóc tách nền xanh
-     * - Tầng 4: Bộ nhớ trạng thái thông minh (giữ nguyên hướng khi đang tiếp cận điểm rẽ)
+     * HỆ THỐNG NHẬN DIỆN HƯỚNG RẼ TỐI ƯU:
+     * - Tầng 1: Đích đến (Finish)
+     * - Tầng 2: Từ điển tiếng Việt mở rộng trong văn bản (Ưu tiên số 1 khi có chữ)
+     * - Tầng 3: Bóc tách pixel MŨI TÊN TRẮNG (loại bỏ 100% nền xanh lá, nhận diện Left/Right/UTurn)
+     * - Tầng 4: Tên tài nguyên icon gốc (Resource Entry Name)
+     * - Tầng 5: Từ khóa Đi thẳng
+     * - Tầng 6: Giữ nguyên hướng rẽ trước đó khi đang tiếp cận điểm rẽ
      */
     private String parseDirection(String fullText, Notification notification, Bundle extras, Context mapsContext) {
         String lower = fullText.toLowerCase();
@@ -126,28 +128,15 @@ public class MapsNotificationListener extends NotificationListenerService {
         if (lower.contains("đến nơi") || lower.contains("đến đích") || lower.contains("bạn đã đến")
                 || lower.contains("điểm đến") || lower.contains("tới đích") || lower.contains("tới nơi")
                 || lower.contains("arrived") || lower.contains("destination")) {
+            BleManager.getInstance().notifyLog("[Nhận diện]: TỚI ĐÍCH 🏁");
             return "F";
         }
 
-        // ================= TẦNG 2: TÊN TÀI NGUYÊN ICON CỦA GOOGLE MAPS (CHÍNH XÁC NHẤT) =================
-        // Google Maps đặt tên các drawable mũi tên theo chuẩn: ic_turn_left, ic_turn_right, ic_uturn,...
-        Icon smallIcon = notification.getSmallIcon();
-        String dirFromSmallRes = detectDirectionFromResource(smallIcon, mapsContext, "SmallIcon");
-        if (dirFromSmallRes != null) {
-            return dirFromSmallRes;
-        }
-
-        Icon largeIcon = notification.getLargeIcon();
-        String dirFromLargeRes = detectDirectionFromResource(largeIcon, mapsContext, "LargeIcon");
-        if (dirFromLargeRes != null) {
-            return dirFromLargeRes;
-        }
-
-        // ================= TẦNG 3: BỘ TỪ ĐIỂN TIẾNG VIỆT ĐA DẠNG =================
+        // ================= TẦNG 2: BỘ TỪ ĐIỂN TIẾNG VIỆT (ƯU TIÊN TUYỆT ĐỐI KHI CÓ CHỮ) =================
         // 1. Quay đầu (U-Turn)
         if (lower.contains("quay đầu") || lower.contains("vòng lại") || lower.contains("vòng ngược lại")
                 || lower.contains("u-turn") || lower.contains("uturn")) {
-            BleManager.getInstance().notifyLog("[Text Match]: QUAY ĐẦU (U-Turn)");
+            BleManager.getInstance().notifyLog("[Text Match]: QUAY ĐẦU ↩");
             return "U";
         }
 
@@ -168,40 +157,50 @@ public class MapsNotificationListener extends NotificationListenerService {
                 || lower.contains("fork right") || lower.contains("sharp right");
 
         if (textHasLeft && !textHasRight) {
-            BleManager.getInstance().notifyLog("[Text Match]: RẼ TRÁI");
+            BleManager.getInstance().notifyLog("[Text Match]: RẼ TRÁI ⬅");
             return "L";
         }
         if (textHasRight && !textHasLeft) {
-            BleManager.getInstance().notifyLog("[Text Match]: RẼ PHẢI");
+            BleManager.getInstance().notifyLog("[Text Match]: RẼ PHẢI ➡");
             return "R";
         }
 
-        // ================= TẦNG 4: PHÂN TÍCH HÌNH HỌC PIXEL ICON =================
+        // ================= TẦNG 3: BÓC TÁCH NÉT VẼ MŨI TÊN TRẮNG TRÊN ICON (LOẠI BỎ NỀN XANH) =================
+        Icon largeIcon = notification.getLargeIcon();
         Bitmap largeBitmap = extractIconBitmap(largeIcon, extras.get(Notification.EXTRA_LARGE_ICON), mapsContext);
         if (largeBitmap == null && extras.containsKey("android.largeIcon.big")) {
             Object big = extras.get("android.largeIcon.big");
             if (big instanceof Bitmap) largeBitmap = (Bitmap) big;
         }
-        Bitmap smallBitmap = extractIconBitmap(smallIcon, null, mapsContext);
 
         String dirLargePixel = detectDirectionFromBitmap(largeBitmap, "LargeIcon");
-        String dirSmallPixel = detectDirectionFromBitmap(smallBitmap, "SmallIcon");
-
-        if ("L".equals(dirLargePixel) || "R".equals(dirLargePixel)) {
+        if (dirLargePixel != null && !"S".equals(dirLargePixel)) {
+            BleManager.getInstance().notifyLog("[Pixel Match]: " + getDirectionLabel(dirLargePixel));
             return dirLargePixel;
         }
-        if ("L".equals(dirSmallPixel) || "R".equals(dirSmallPixel)) {
-            return dirSmallPixel;
+
+        // ================= TẦNG 4: TÊN TÀI NGUYÊN GỐC CỦA GOOGLE MAPS =================
+        String dirFromLargeRes = detectDirectionFromResource(largeIcon, mapsContext, "LargeIcon");
+        if (dirFromLargeRes != null && !"S".equals(dirFromLargeRes)) {
+            return dirFromLargeRes;
+        }
+        Icon smallIcon = notification.getSmallIcon();
+        String dirFromSmallRes = detectDirectionFromResource(smallIcon, mapsContext, "SmallIcon");
+        if (dirFromSmallRes != null && !"S".equals(dirFromSmallRes)) {
+            return dirFromSmallRes;
         }
 
-        // ================= TẦNG 5: ĐI THẲNG NẾU RÕ RÀNG CÓ TỪ KHÓA =================
-        if (lower.contains("đi tiếp") || lower.contains("đi thẳng") || lower.contains("tiếp tục")
-                || lower.contains("chạy thẳng") || lower.contains("continue") || lower.contains("straight")
-                || lower.contains("head")) {
+        // Nếu pixel phân tích cho kết quả thẳng rõ ràng
+        if ("S".equals(dirLargePixel)) {
+            BleManager.getInstance().notifyLog("[Pixel Match]: ĐI THẲNG ⬆");
             return "S";
         }
 
-        if ("S".equals(dirLargePixel) || "S".equals(dirSmallPixel)) {
+        // ================= TẦNG 5: TỪ KHÓA ĐI THẲNG TỪ VĂN BẢN =================
+        if (lower.contains("đi tiếp") || lower.contains("đi thẳng") || lower.contains("tiếp tục")
+                || lower.contains("chạy thẳng") || lower.contains("continue") || lower.contains("straight")
+                || lower.contains("head")) {
+            BleManager.getInstance().notifyLog("[Text Match]: ĐI THẲNG ⬆");
             return "S";
         }
 
@@ -215,8 +214,6 @@ public class MapsNotificationListener extends NotificationListenerService {
 
     /**
      * Nhận diện hướng rẽ trực tiếp từ Tên tài nguyên (Resource Name) của Icon trong Google Maps.
-     * Google Maps đặt tên các drawable chỉ đường cực kỳ chuẩn chỉ bằng tiếng Anh:
-     * Ví dụ: ic_turn_left, ic_turn_right, ic_sharp_left, ic_uturn,...
      */
     private String detectDirectionFromResource(Icon icon, Context mapsContext, String sourceTag) {
         if (icon == null || mapsContext == null) return null;
@@ -229,7 +226,7 @@ public class MapsNotificationListener extends NotificationListenerService {
                         Log.d(TAG, "[" + sourceTag + " ResName]: " + resName);
                         BleManager.getInstance().notifyLog("[" + sourceTag + " Res]: " + resName);
 
-                        if (resName.contains("uturn") || resName.contains("u_turn")) {
+                        if (resName.contains("uturn") || resName.contains("u_turn") || resName.contains("reverse")) {
                             BleManager.getInstance().notifyLog("[Khớp Res]: QUAY ĐẦU (U-Turn)");
                             return "U";
                         }
@@ -242,11 +239,9 @@ public class MapsNotificationListener extends NotificationListenerService {
                             return "R";
                         }
                         if (resName.contains("straight") || resName.contains("continue")) {
-                            BleManager.getInstance().notifyLog("[Khớp Res]: ĐI THẲNG ⬆");
                             return "S";
                         }
                         if (resName.contains("destination") || resName.contains("finish") || resName.contains("flag")) {
-                            BleManager.getInstance().notifyLog("[Khớp Res]: TỚI ĐÍCH 🏁");
                             return "F";
                         }
                     } catch (Exception e) {
@@ -259,7 +254,10 @@ public class MapsNotificationListener extends NotificationListenerService {
     }
 
     /**
-     * Thuật toán phân tích hình học pixel sau khi bóc tách nền xanh:
+     * Thuật toán bóc tách mũi tên và phân tích hình học pixel:
+     * Nét vẽ mũi tên của Google Maps LUÔN LUÔN là màu TRẮNG tinh (r > 185, g > 185, b > 185, a > 140).
+     * Nền của Google Maps là hình tròn màu xanh lá cây đặc (r ≈ 15, g ≈ 157, b ≈ 88) hoặc nền tối.
+     * Vì thế, việc chỉ thu thập các pixel TRẮNG sẽ loại bỏ 100% nền xanh lá và nền trong suốt!
      */
     private String detectDirectionFromBitmap(Bitmap bitmap, String sourceName) {
         if (bitmap == null) return null;
@@ -268,24 +266,15 @@ public class MapsNotificationListener extends NotificationListenerService {
         int height = bitmap.getHeight();
         if (width < 12 || height < 12) return null;
 
-        int insetX = Math.max(2, width / 8);
-        int insetY = Math.max(2, height / 8);
-
-        int c1 = bitmap.getPixel(insetX, insetY);
-        int c2 = bitmap.getPixel(width - insetX - 1, insetY);
-        int c3 = bitmap.getPixel(insetX, height - insetY - 1);
-        int c4 = bitmap.getPixel(width - insetX - 1, height - insetY - 1);
-
-        int bgA = (((c1 >>> 24) & 0xff) + ((c2 >>> 24) & 0xff) + ((c3 >>> 24) & 0xff) + ((c4 >>> 24) & 0xff)) / 4;
-        int bgR = (((c1 >>> 16) & 0xff) + ((c2 >>> 16) & 0xff) + ((c3 >>> 16) & 0xff) + ((c4 >>> 16) & 0xff)) / 4;
-        int bgG = (((c1 >>> 8) & 0xff) + ((c2 >>> 8) & 0xff) + ((c3 >>> 8) & 0xff) + ((c4 >>> 8) & 0xff)) / 4;
-        int bgB = ((c1 & 0xff) + (c2 & 0xff) + (c3 & 0xff) + (c4 & 0xff)) / 4;
-
         long leftPixels = 0;
         long rightPixels = 0;
-        long totalArrowPixels = 0;
+        long totalWhitePixels = 0;
         long sumX = 0;
+        long sumY = 0;
         int midX = width / 2;
+
+        int minX = width, maxX = 0;
+        int minY = height, maxY = 0;
 
         int startX = Math.max(1, width / 20);
         int endX = width - startX;
@@ -300,20 +289,18 @@ public class MapsNotificationListener extends NotificationListenerService {
                 int g = (pixel >>> 8) & 0xff;
                 int b = pixel & 0xff;
 
-                if (a < 40) continue;
+                // Nét vẽ mũi tên Google Maps là màu trắng sáng nổi bật: R > 185, G > 185, B > 185
+                boolean isWhiteArrow = (a > 140 && r > 185 && g > 185 && b > 185);
 
-                boolean isArrow = false;
-                if (bgA < 50) {
-                    isArrow = (a > 80);
-                } else {
-                    boolean isWhite = (r > 180 && g > 180 && b > 180);
-                    int colorDiff = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-                    isArrow = isWhite || (colorDiff > 80);
-                }
-
-                if (isArrow) {
-                    totalArrowPixels++;
+                if (isWhiteArrow) {
+                    totalWhitePixels++;
                     sumX += x;
+                    sumY += y;
+
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
 
                     if (x < midX - (width / 24)) {
                         leftPixels++;
@@ -324,29 +311,62 @@ public class MapsNotificationListener extends NotificationListenerService {
             }
         }
 
-        if (totalArrowPixels < 20) {
+        // Nếu không tìm thấy đủ pixel trắng
+        if (totalWhitePixels < 20) {
             return null;
         }
 
-        double avgX = (double) sumX / (double) totalArrowPixels;
-        double normAvgX = avgX / (double) width;
+        double avgX = (double) sumX / (double) totalWhitePixels;
+        double avgY = (double) sumY / (double) totalWhitePixels;
+        double normAvgX = avgX / (double) width; // 0.0 (rất trái) -> 0.5 (giữa) -> 1.0 (rất phải)
+        double normAvgY = avgY / (double) height;
 
         double lrTotal = leftPixels + rightPixels;
         double leftRatio = lrTotal > 0 ? (double) leftPixels / lrTotal : 0.5;
         double rightRatio = lrTotal > 0 ? (double) rightPixels / lrTotal : 0.5;
 
-        String debugMsg = String.format("[%s %dx%d] Pixels=%d | L=%.0f%% | R=%.0f%% | CenterX=%.2f",
-                sourceName, width, height, totalArrowPixels, leftRatio * 100, rightRatio * 100, normAvgX);
+        // Nhận diện hình dạng Quay đầu (U-Turn):
+        // Mũi tên quay đầu có vòm cung ở nửa trên và 2 chân kéo xuống ở 1/3 dưới đáy
+        int bottomThirdY = minY + (maxY - minY) * 2 / 3;
+        int bottomPixelsLeft = 0;
+        int bottomPixelsRight = 0;
+        for (int y = bottomThirdY; y <= maxY; y++) {
+            for (int x = minX; x <= maxX; x++) {
+                int pixel = bitmap.getPixel(x, y);
+                int a = (pixel >>> 24) & 0xff;
+                int r = (pixel >>> 16) & 0xff;
+                int g = (pixel >>> 8) & 0xff;
+                int b = pixel & 0xff;
+                if (a > 140 && r > 185 && g > 185 && b > 185) {
+                    if (x < midX - (width / 16)) bottomPixelsLeft++;
+                    else if (x > midX + (width / 16)) bottomPixelsRight++;
+                }
+            }
+        }
+
+        boolean isUTurnShape = (bottomPixelsLeft > 8 && bottomPixelsRight > 8 && normAvgY > 0.46);
+
+        String debugMsg = String.format("[%s %dx%d] WhitePix=%d | L=%.0f%% | R=%.0f%% | CenterX=%.2f | UTurn=%b",
+                sourceName, width, height, totalWhitePixels, leftRatio * 100, rightRatio * 100, normAvgX, isUTurnShape);
         Log.d(TAG, debugMsg);
         BleManager.getInstance().notifyLog(debugMsg);
 
-        if (leftRatio > 0.55 || normAvgX < 0.46) {
-            return "L";
+        // Ưu tiên phát hiện Quay đầu (U-Turn)
+        if (isUTurnShape) {
+            return "U";
         }
-        if (rightRatio > 0.55 || normAvgX > 0.54) {
+
+        // 1. RẼ PHẢI (R): Nét vẽ dồn sang bên phải (> 56%) HOẶC trọng tâm lệch phải (> 0.53)
+        if (rightRatio > 0.56 || normAvgX > 0.53) {
             return "R";
         }
 
+        // 2. RẼ TRÁI (L): Nét vẽ dồn sang bên trái (> 56%) HOẶC trọng tâm lệch trái (< 0.47)
+        if (leftRatio > 0.56 || normAvgX < 0.47) {
+            return "L";
+        }
+
+        // 3. ĐI THẲNG (S): Nét vẽ cân đối hai bên
         return "S";
     }
 
