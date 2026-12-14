@@ -165,23 +165,10 @@ public class MapsNotificationListener extends NotificationListenerService {
             return "R";
         }
 
-        // ================= TẦNG 3: BÓC TÁCH NÉT VẼ MŨI TÊN TRẮNG TRÊN ICON (LOẠI BỎ NỀN XANH) =================
+        // ================= TẦNG 3: TÊN TÀI NGUYÊN GỐC CỦA GOOGLE MAPS (CHÍNH XÁC TUYỆT ĐỐI NẾU CÓ) =================
         Icon largeIcon = notification.getLargeIcon();
-        Bitmap largeBitmap = extractIconBitmap(largeIcon, extras.get(Notification.EXTRA_LARGE_ICON), mapsContext);
-        if (largeBitmap == null && extras.containsKey("android.largeIcon.big")) {
-            Object big = extras.get("android.largeIcon.big");
-            if (big instanceof Bitmap) largeBitmap = (Bitmap) big;
-        }
-
-        String dirLargePixel = detectDirectionFromBitmap(largeBitmap, "LargeIcon");
-        if (dirLargePixel != null && !"S".equals(dirLargePixel)) {
-            BleManager.getInstance().notifyLog("[Pixel Match]: " + getDirectionLabel(dirLargePixel));
-            return dirLargePixel;
-        }
-
-        // ================= TẦNG 4: TÊN TÀI NGUYÊN GỐC CỦA GOOGLE MAPS =================
         String dirFromLargeRes = detectDirectionFromResource(largeIcon, mapsContext, "LargeIcon");
-        if (dirFromLargeRes != null && !"S".equals(dirFromLargeRes)) {
+        if (dirFromLargeRes != null) {
             return dirFromLargeRes;
         }
         Icon smallIcon = notification.getSmallIcon();
@@ -190,10 +177,17 @@ public class MapsNotificationListener extends NotificationListenerService {
             return dirFromSmallRes;
         }
 
-        // Nếu pixel phân tích cho kết quả thẳng rõ ràng
-        if ("S".equals(dirLargePixel)) {
-            BleManager.getInstance().notifyLog("[Pixel Match]: ĐI THẲNG ⬆");
-            return "S";
+        // ================= TẦNG 4: PHÂN TÍCH HÌNH HỌC ĐẦU-CHÂN MŨI TÊN TRÊN BITMAP =================
+        Bitmap largeBitmap = extractIconBitmap(largeIcon, extras.get(Notification.EXTRA_LARGE_ICON), mapsContext);
+        if (largeBitmap == null && extras.containsKey("android.largeIcon.big")) {
+            Object big = extras.get("android.largeIcon.big");
+            if (big instanceof Bitmap) largeBitmap = (Bitmap) big;
+        }
+
+        String dirLargePixel = detectDirectionFromBitmap(largeBitmap, "LargeIcon");
+        if (dirLargePixel != null) {
+            BleManager.getInstance().notifyLog("[Pixel Match]: " + getDirectionLabel(dirLargePixel));
+            return dirLargePixel;
         }
 
         // ================= TẦNG 5: TỪ KHÓA ĐI THẲNG TỪ VĂN BẢN =================
@@ -254,10 +248,11 @@ public class MapsNotificationListener extends NotificationListenerService {
     }
 
     /**
-     * Thuật toán bóc tách mũi tên và phân tích hình học pixel:
-     * Nét vẽ mũi tên của Google Maps LUÔN LUÔN là màu TRẮNG tinh (r > 185, g > 185, b > 185, a > 140).
-     * Nền của Google Maps là hình tròn màu xanh lá cây đặc (r ≈ 15, g ≈ 157, b ≈ 88) hoặc nền tối.
-     * Vì thế, việc chỉ thu thập các pixel TRẮNG sẽ loại bỏ 100% nền xanh lá và nền trong suốt!
+     * Thuật toán phân tích hình học ĐẦU MŨI TÊN so với CHÂN MŨI TÊN (bất biến theo vị trí/lề):
+     * - Rẽ PHẢI (R): Chân mũi tên (20-30% dưới) nằm bên TRÁI, đầu mũi tên (50% trên) hướng sang PHẢI => shift > 0.
+     * - Rẽ TRÁI (L): Chân mũi tên (20-30% dưới) nằm bên PHẢI, đầu mũi tên (50% trên) hướng sang TRÁI => shift < 0.
+     * - Đi THẲNG (S): Chân và đầu cùng nằm chính giữa => shift ≈ 0.
+     * - Quay ĐẦU (U): Có vòm rộng ở 30% trên và 2 chân tách biệt (có khoảng trống ở giữa) ở vùng 55%-85% dưới.
      */
     private String detectDirectionFromBitmap(Bitmap bitmap, String sourceName) {
         if (bitmap == null) return null;
@@ -266,21 +261,15 @@ public class MapsNotificationListener extends NotificationListenerService {
         int height = bitmap.getHeight();
         if (width < 12 || height < 12) return null;
 
-        long leftPixels = 0;
-        long rightPixels = 0;
-        long totalWhitePixels = 0;
-        long sumX = 0;
-        long sumY = 0;
-        int midX = width / 2;
-
-        int minX = width, maxX = 0;
-        int minY = height, maxY = 0;
-
         int startX = Math.max(1, width / 20);
         int endX = width - startX;
         int startY = Math.max(1, height / 20);
         int endY = height - startY;
 
+        // Xác định chế độ lọc pixel: mặc định lọc nét mũi tên TRẮNG (loại bỏ 100% nền xanh lá & nhánh mờ)
+        // Nếu không đủ pixel trắng nhưng nền trong suốt (góc ảnh alpha thấp), fallback sang lọc pixel đục.
+        boolean useOpaqueFallback = false;
+        int whiteCount = 0;
         for (int y = startY; y < endY; y++) {
             for (int x = startX; x < endX; x++) {
                 int pixel = bitmap.getPixel(x, y);
@@ -288,86 +277,159 @@ public class MapsNotificationListener extends NotificationListenerService {
                 int r = (pixel >>> 16) & 0xff;
                 int g = (pixel >>> 8) & 0xff;
                 int b = pixel & 0xff;
+                if (a > 160 && r > 185 && g > 185 && b > 185) {
+                    whiteCount++;
+                }
+            }
+        }
 
-                // Nét vẽ mũi tên Google Maps là màu trắng sáng nổi bật: R > 185, G > 185, B > 185
-                boolean isWhiteArrow = (a > 140 && r > 185 && g > 185 && b > 185);
+        if (whiteCount < 20) {
+            int c1 = (bitmap.getPixel(0, 0) >>> 24) & 0xff;
+            int c2 = (bitmap.getPixel(width - 1, 0) >>> 24) & 0xff;
+            int c3 = (bitmap.getPixel(0, height - 1) >>> 24) & 0xff;
+            int c4 = (bitmap.getPixel(width - 1, height - 1) >>> 24) & 0xff;
+            if (c1 < 50 && c2 < 50 && c3 < 50 && c4 < 50) {
+                useOpaqueFallback = true;
+            } else {
+                return null;
+            }
+        }
 
-                if (isWhiteArrow) {
-                    totalWhitePixels++;
-                    sumX += x;
-                    sumY += y;
+        // Bước 1: Tìm khung bao (bounding box) của riêng nét mũi tên
+        int minX = width, maxX = -1;
+        int minY = height, maxY = -1;
+        long totalPixels = 0;
+        long allSumX = 0;
 
+        for (int y = startY; y < endY; y++) {
+            for (int x = startX; x < endX; x++) {
+                if (isArrowPixel(bitmap.getPixel(x, y), useOpaqueFallback)) {
+                    totalPixels++;
+                    allSumX += x;
                     if (x < minX) minX = x;
                     if (x > maxX) maxX = x;
                     if (y < minY) minY = y;
                     if (y > maxY) maxY = y;
+                }
+            }
+        }
 
-                    if (x < midX - (width / 24)) {
-                        leftPixels++;
-                    } else if (x > midX + (width / 24)) {
-                        rightPixels++;
+        if (totalPixels < 20 || maxX <= minX || maxY <= minY) {
+            return null;
+        }
+
+        int boxW = maxX - minX + 1;
+        int boxH = maxY - minY + 1;
+        if (boxW < 4 || boxH < 4) return null;
+
+        double boxMidX = (minX + maxX) / 2.0;
+
+        // Bước 2: Phân tích vị trí ĐẦU mũi tên (50% trên), CHÂN mũi tên (20-30% dưới) và hình dạng U-Turn
+        long topSumX = 0, topCount = 0;
+        long botSumX = 0, botCount = 0;
+        long vbotSumX = 0, vbotCount = 0;
+
+        int topArchMinX = maxX + 1, topArchMaxX = minX - 1;
+        int midBotLeft = 0, midBotCenter = 0, midBotRight = 0;
+
+        double topHalfLimit = minY + boxH * 0.50;
+        double topArchLimit = minY + boxH * 0.30;
+        double botStart = minY + boxH * 0.70;
+        double vbotStart = minY + boxH * 0.80;
+        double legBandStart = minY + boxH * 0.55;
+        double legBandEnd = minY + boxH * 0.85;
+        double centerMargin = boxW * 0.12;
+
+        for (int y = minY; y <= maxY; y++) {
+            for (int x = minX; x <= maxX; x++) {
+                if (!isArrowPixel(bitmap.getPixel(x, y), useOpaqueFallback)) continue;
+
+                if (y <= topHalfLimit) {
+                    topSumX += x;
+                    topCount++;
+                }
+                if (y <= topArchLimit) {
+                    if (x < topArchMinX) topArchMinX = x;
+                    if (x > topArchMaxX) topArchMaxX = x;
+                }
+                if (y >= botStart) {
+                    botSumX += x;
+                    botCount++;
+                }
+                if (y >= vbotStart) {
+                    vbotSumX += x;
+                    vbotCount++;
+                }
+                if (y >= legBandStart && y <= legBandEnd) {
+                    if (x < boxMidX - centerMargin) {
+                        midBotLeft++;
+                    } else if (x > boxMidX + centerMargin) {
+                        midBotRight++;
+                    } else {
+                        midBotCenter++;
                     }
                 }
             }
         }
 
-        // Nếu không tìm thấy đủ pixel trắng
-        if (totalWhitePixels < 20) {
-            return null;
-        }
+        double botAvgX = (vbotCount >= 5)
+                ? (double) vbotSumX / vbotCount
+                : (botCount > 0 ? (double) botSumX / botCount : boxMidX);
+        double topAvgX = (topCount > 0) ? (double) topSumX / topCount : boxMidX;
+        double allAvgX = (double) allSumX / totalPixels;
 
-        double avgX = (double) sumX / (double) totalWhitePixels;
-        double avgY = (double) sumY / (double) totalWhitePixels;
-        double normAvgX = avgX / (double) width; // 0.0 (rất trái) -> 0.5 (giữa) -> 1.0 (rất phải)
-        double normAvgY = avgY / (double) height;
+        // Chuẩn hóa tọa độ theo khung bao mũi tên [0.0 (trái nhất) .. 0.5 (giữa) .. 1.0 (phải nhất)]
+        double stemNormX = (botAvgX - minX) / (double) boxW;
+        double topNormX = (topAvgX - minX) / (double) boxW;
+        double allNormX = (allAvgX - minX) / (double) boxW;
 
-        double lrTotal = leftPixels + rightPixels;
-        double leftRatio = lrTotal > 0 ? (double) leftPixels / lrTotal : 0.5;
-        double rightRatio = lrTotal > 0 ? (double) rightPixels / lrTotal : 0.5;
+        // Độ lệch của ĐẦU mũi tên so với CHÂN mũi tên:
+        // Dương (+): đầu hướng sang PHẢI so với chân -> RẼ PHẢI
+        // Âm (-): đầu hướng sang TRÁI so với chân -> RẼ TRÁI
+        double shift = topNormX - stemNormX;
+        double allShift = allNormX - stemNormX;
 
-        // Nhận diện hình dạng Quay đầu (U-Turn):
-        // Mũi tên quay đầu có vòm cung ở nửa trên và 2 chân kéo xuống ở 1/3 dưới đáy
-        int bottomThirdY = minY + (maxY - minY) * 2 / 3;
-        int bottomPixelsLeft = 0;
-        int bottomPixelsRight = 0;
-        for (int y = bottomThirdY; y <= maxY; y++) {
-            for (int x = minX; x <= maxX; x++) {
-                int pixel = bitmap.getPixel(x, y);
-                int a = (pixel >>> 24) & 0xff;
-                int r = (pixel >>> 16) & 0xff;
-                int g = (pixel >>> 8) & 0xff;
-                int b = pixel & 0xff;
-                if (a > 140 && r > 185 && g > 185 && b > 185) {
-                    if (x < midX - (width / 16)) bottomPixelsLeft++;
-                    else if (x > midX + (width / 16)) bottomPixelsRight++;
-                }
-            }
-        }
+        double topSpanRatio = (topArchMaxX >= topArchMinX)
+                ? (double) (topArchMaxX - topArchMinX + 1) / (double) boxW
+                : 0.0;
+        boolean hasTwoLegs = (midBotLeft >= 8 && midBotRight >= 8
+                && midBotCenter < Math.min(midBotLeft, midBotRight) * 0.4);
+        boolean isUTurnShape = (hasTwoLegs && topSpanRatio > 0.55);
 
-        boolean isUTurnShape = (bottomPixelsLeft > 8 && bottomPixelsRight > 8 && normAvgY > 0.46);
-
-        String debugMsg = String.format("[%s %dx%d] WhitePix=%d | L=%.0f%% | R=%.0f%% | CenterX=%.2f | UTurn=%b",
-                sourceName, width, height, totalWhitePixels, leftRatio * 100, rightRatio * 100, normAvgX, isUTurnShape);
+        String debugMsg = String.format(
+                "[%s %dx%d] Pix=%d | StemX=%.2f | TopX=%.2f | Shift=%+.2f | AllShift=%+.2f | UTurn=%b",
+                sourceName, width, height, totalPixels, stemNormX, topNormX, shift, allShift, isUTurnShape);
         Log.d(TAG, debugMsg);
         BleManager.getInstance().notifyLog(debugMsg);
 
-        // Ưu tiên phát hiện Quay đầu (U-Turn)
+        // 1. QUAY ĐẦU (U-Turn)
         if (isUTurnShape) {
             return "U";
         }
 
-        // 1. RẼ PHẢI (R): Nét vẽ dồn sang bên phải (> 56%) HOẶC trọng tâm lệch phải (> 0.53)
-        if (rightRatio > 0.56 || normAvgX > 0.53) {
+        // 2. RẼ PHẢI (R): đầu mũi tên lệch sang PHẢI so với chân (bao gồm rẽ thường, chếch phải, ngoặt gắt phải)
+        if (shift > 0.14 || (allShift > 0.12 && stemNormX < 0.42)) {
             return "R";
         }
 
-        // 2. RẼ TRÁI (L): Nét vẽ dồn sang bên trái (> 56%) HOẶC trọng tâm lệch trái (< 0.47)
-        if (leftRatio > 0.56 || normAvgX < 0.47) {
+        // 3. RẼ TRÁI (L): đầu mũi tên lệch sang TRÁI so với chân (bao gồm rẽ thường, chếch trái, ngoặt gắt trái)
+        if (shift < -0.14 || (allShift < -0.12 && stemNormX > 0.58)) {
             return "L";
         }
 
-        // 3. ĐI THẲNG (S): Nét vẽ cân đối hai bên
+        // 4. ĐI THẲNG (S): chân và đầu cùng nằm thẳng hàng ở giữa
         return "S";
+    }
+
+    private boolean isArrowPixel(int pixel, boolean useOpaqueFallback) {
+        int a = (pixel >>> 24) & 0xff;
+        if (useOpaqueFallback) {
+            return a > 160;
+        }
+        int r = (pixel >>> 16) & 0xff;
+        int g = (pixel >>> 8) & 0xff;
+        int b = pixel & 0xff;
+        return (a > 160 && r > 185 && g > 185 && b > 185);
     }
 
     private Bitmap extractIconBitmap(Icon icon, Object fallback, Context mapsContext) {
